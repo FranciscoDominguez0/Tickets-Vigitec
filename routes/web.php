@@ -15,6 +15,7 @@ use App\Http\Controllers\Agent\MapController;
 use App\Http\Controllers\Agent\OrganizationController;
 use App\Http\Controllers\Agent\ProfileController;
 use App\Http\Controllers\Agent\TicketController;
+use App\Http\Controllers\Agent\TicketOpcionesController;
 use App\Http\Controllers\Agent\TicketReportController;
 use App\Http\Controllers\Agent\UserController;
 use App\Http\Controllers\Auth\ForgotPasswordController;
@@ -90,18 +91,20 @@ Route::prefix('agent')->group(function () {
         Route::delete('/ticket/{id}', [TicketController::class, 'eliminar'])->name('agent.tickets.destroy');
 
         // Opciones del Ticket
-        Route::post('/ticket/{id}/change-owner', [TicketController::class, 'cambiarPropietario'])->name('agent.tickets.change_owner');
-        Route::post('/ticket/{id}/merge', [TicketController::class, 'unir'])->name('agent.tickets.merge');
-        Route::post('/ticket/{id}/link', [TicketController::class, 'vincular'])->name('agent.tickets.link');
-        Route::delete('/ticket/{id}/link/{linkId}', [TicketController::class, 'desvincular'])->name('agent.tickets.unlink');
-        Route::post('/ticket/{id}/support-hours', [TicketController::class, 'actualizarHorasSoporte'])->name('agent.tickets.support_hours');
-        Route::post('/ticket/{id}/refer', [TicketController::class, 'agregarReferido'])->name('agent.tickets.refer');
-        Route::delete('/ticket/{id}/refer/{referId}', [TicketController::class, 'eliminarReferido'])->name('agent.tickets.unrefer');
-        Route::post('/ticket/{id}/requisition', [TicketController::class, 'crearRequisicion'])->name('agent.tickets.requisition');
-        Route::post('/ticket/{id}/collaborators', [TicketController::class, 'agregarColaborador'])->name('agent.tickets.collaborators.store');
-        Route::delete('/ticket/{id}/collaborators/{collaboratorId}', [TicketController::class, 'eliminarColaborador'])->name('agent.tickets.collaborators.destroy');
-        Route::post('/ticket/{id}/request-approval', [TicketController::class, 'solicitarRevision'])->name('agent.tickets.request_approval');
-        Route::post('/ticket/{id}/ban-email', [TicketController::class, 'bloquearEmail'])->name('agent.tickets.ban_email');
+        Route::prefix('/ticket/{id}')->whereNumber('id')->controller(TicketOpcionesController::class)->group(function () {
+            Route::post('/change-owner', 'cambiarPropietario')->name('agent.tickets.change_owner');
+            Route::post('/merge', 'unir')->name('agent.tickets.merge');
+            Route::post('/link', 'vincular')->name('agent.tickets.link');
+            Route::delete('/link/{linkId}', 'desvincular')->whereNumber('linkId')->name('agent.tickets.unlink');
+            Route::post('/support-hours', 'actualizarHorasSoporte')->name('agent.tickets.support_hours');
+            Route::post('/refer', 'agregarReferido')->name('agent.tickets.refer');
+            Route::delete('/refer/{referId}', 'eliminarReferido')->whereNumber('referId')->name('agent.tickets.unrefer');
+            Route::post('/requisition', 'crearRequisicion')->name('agent.tickets.requisition');
+            Route::post('/collaborators', 'agregarColaborador')->name('agent.tickets.collaborators.store');
+            Route::delete('/collaborators/{collaboratorId}', 'eliminarColaborador')->whereNumber('collaboratorId')->name('agent.tickets.collaborators.destroy');
+            Route::post('/request-approval', 'solicitarRevision')->name('agent.tickets.request_approval');
+            Route::post('/ban-email', 'bloquearEmail')->name('agent.tickets.ban_email');
+        });
 
         // Hilo del ticket
         Route::put('/thread/{id}', [TicketController::class, 'actualizarHilo'])->name('agent.tickets.thread.update');

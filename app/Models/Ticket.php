@@ -3,6 +3,9 @@
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 
 class Ticket extends Model
 {
@@ -13,65 +16,77 @@ class Ticket extends Model
     protected $casts = [
         'created' => 'datetime',
         'updated' => 'datetime',
+        'closed' => 'datetime',
+        'closed_at' => 'datetime',
+        'support_start' => 'datetime',
+        'support_end' => 'datetime',
     ];
 
-    public function thread()
+    public function thread(): HasOne
     {
         return $this->hasOne(Thread::class);
     }
 
-    public function user()
+    public function user(): BelongsTo
     {
         return $this->belongsTo(User::class);
     }
 
-    public function department()
+    public function department(): BelongsTo
     {
         return $this->belongsTo(Department::class, 'dept_id');
     }
 
-    public function priority()
+    public function priority(): BelongsTo
     {
         return $this->belongsTo(Priority::class);
     }
 
-    public function status()
+    public function status(): BelongsTo
     {
         return $this->belongsTo(TicketStatus::class);
     }
 
-    public function staff()
+    public function staff(): BelongsTo
     {
         return $this->belongsTo(Staff::class);
     }
 
-    public function report()
+    public function report(): HasOne
     {
         return $this->hasOne(TicketReport::class);
     }
 
-    public function helpTopic()
+    public function helpTopic(): BelongsTo
     {
         return $this->belongsTo(HelpTopic::class, 'topic_id');
     }
 
-    public function empresa()
+    public function empresa(): BelongsTo
     {
         return $this->belongsTo(Empresa::class);
     }
 
     /**
-     * Vínculos con otros tickets asociados.
+     * Vínculos salientes hacia otros tickets asociados.
      */
-    public function vinculos()
+    public function vinculos(): HasMany
     {
         return $this->hasMany(TicketLink::class, 'ticket_id');
     }
 
     /**
+     * Vínculos entrantes iniciados desde otros tickets hacia este.
+     */
+    public function vinculosEntrantes(): HasMany
+    {
+        return $this->hasMany(TicketLink::class, 'linked_ticket_id');
+    }
+
+    /**
      * Referencias a miembros del personal o departamentos.
      */
-    public function referidos()
+    public function referidos(): HasMany
     {
         return $this->hasMany(TicketReferral::class, 'ticket_id');
     }
@@ -79,7 +94,7 @@ class Ticket extends Model
     /**
      * Solicitudes de aprobación o revisiones ejecutivas.
      */
-    public function aprobaciones()
+    public function aprobaciones(): HasMany
     {
         return $this->hasMany(TicketApproval::class, 'ticket_id');
     }
@@ -87,7 +102,7 @@ class Ticket extends Model
     /**
      * Requisiciones de materiales e inventario asociadas.
      */
-    public function requisiciones()
+    public function requisiciones(): HasMany
     {
         return $this->hasMany(Requisition::class, 'ticket_id');
     }
@@ -95,7 +110,7 @@ class Ticket extends Model
     /**
      * Colaboradores adicionales asignados al ticket.
      */
-    public function colaboradores()
+    public function colaboradores(): HasMany
     {
         return $this->hasMany(TicketCollaborator::class, 'ticket_id');
     }

@@ -159,10 +159,10 @@ class AgentTicketOptionsTest extends TestCase
             'updated' => now(),
         ]);
 
-        // 1. Vincular
+        // 1. Vincular usando formato con prefijo #
         $respuesta = $this->actingAs($this->agente, 'staff')
             ->post(route('agent.tickets.link', $this->ticket->id), [
-                'ticket_vinculado_id' => $otroTicket->id,
+                'ticket_vinculado_id' => '#'.$otroTicket->ticket_number,
             ]);
 
         $respuesta->assertRedirect();
@@ -172,6 +172,12 @@ class AgentTicketOptionsTest extends TestCase
             ->where('linked_ticket_id', $otroTicket->id)
             ->first();
         $this->assertNotNull($vinculo);
+
+        // Verificar visibilidad bidireccional en ambos tickets
+        $this->actingAs($this->agente, 'staff')
+            ->get(route('agent.tickets.show', $otroTicket->id))
+            ->assertStatus(200)
+            ->assertSee('#'.$this->ticket->ticket_number);
 
         // 2. Desvincular
         $respuestaDesvincular = $this->actingAs($this->agente, 'staff')
@@ -202,6 +208,12 @@ class AgentTicketOptionsTest extends TestCase
         $this->ticket->refresh();
         $this->assertNotNull($this->ticket->support_start);
         $this->assertNotNull($this->ticket->support_end);
+
+        // Verificar que la vista renderiza correctamente tras guardar fechas Carbon
+        $this->actingAs($this->agente, 'staff')
+            ->get(route('agent.tickets.show', $this->ticket->id))
+            ->assertStatus(200)
+            ->assertSee($this->ticket->support_start->format('Y-m-d\TH:i'));
     }
 
     public function test_agente_puede_agregar_y_eliminar_referidos(): void
@@ -326,5 +338,48 @@ class AgentTicketOptionsTest extends TestCase
 
         $this->assertNotNull($bloqueo);
         $this->assertTrue($bloqueo->is_active);
+    }
+
+    public function test_no_permite_fusionar_ticket_consigo_mismo_ni_cambiar_a_cliente_de_otra_empresa(): void
+    {
+        $respuestaMismo = $this->actingAs($this->agente, 'staff')
+            ->post(route('agent.tickets.merge', $this->ticket->id), [
+                'ticket_secundario_id' => '#'.$this->ticket->ticket_number,
+            ]);
+
+        $respuestaMismo->assertRedirect();
+        $respuestaMismo->assertSessionHas('error');
+
+        $clienteOtraEmpresa = User::factory()->create([
+            'empresa_id' => 999,
+            'email' => 'ajeno@otraempresa.com',
+        ]);
+
+        $respuestaOtro = $this->actingAs($this->agente, 'staff')
+            ->post(route('agent.tickets.change_owner', $this->ticket->id), [
+                'user_id' => $clienteOtraEmpresa->id,
+            ]);
+
+        $respuestaOtro->assertRedirect();
+        $respuestaOtro->assertSessionHas('error');
+
+        $this->ticket->refresh();
+        $this->assertEquals($this->cliente->id, $this->ticket->user_id);
+    }
+
+    public function test_agente_no_puede_operar_opciones_de_ticket_de_otra_empresa(): void
+    {
+        $agenteAjeno = Staff::factory()->create([
+            'empresa_id' => 999,
+            'role' => 'admin',
+            'is_active' => 1,
+        ]);
+
+        $respuesta = $this->actingAs($agenteAjeno, 'staff')
+            ->post(route('agent.tickets.support_hours', $this->ticket->id), [
+                'support_start' => now()->format('Y-m-d H:i:s'),
+            ]);
+
+        $respuesta->assertStatus(403);
     }
 }

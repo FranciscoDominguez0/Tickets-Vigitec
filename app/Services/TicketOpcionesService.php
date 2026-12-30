@@ -19,25 +19,69 @@ use App\Models\TicketStatus;
 use App\Models\User;
 use Carbon\Carbon;
 use DomainException;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use InvalidArgumentException;
 
 class TicketOpcionesService
 {
     /**
+     * Prepara todas las colecciones y parámetros requeridos por los modales de opciones del ticket.
+     *
+     * @return array{
+     *     usuarios: Collection<int, User>,
+     *     gerentes: Collection<int, Staff>,
+     *     vinculosTicket: Collection<int, TicketLink>,
+     *     maxColaboradores: int
+     * }
+     */
+    public function obtenerDatosParaVista(Ticket $ticket, ?Collection $personalActivo = null): array
+    {
+        $empresaId = (int) ($ticket->empresa_id ?? 1);
+
+        $ticket->loadMissing([
+            'vinculos.ticketVinculado.status',
+            'vinculosEntrantes.ticket.status',
+            'referidos.staff',
+            'referidos.departamento',
+            'aprobaciones.solicitante',
+            'aprobaciones.gerente',
+            'requisiciones.items',
+            'requisiciones.agente',
+            'colaboradores',
+        ]);
+
+        $usuarios = User::where('empresa_id', $empresaId)
+            ->where('status', 1)
+            ->orderBy('firstname')
+            ->get();
+
+        $gerentes = $personalActivo
+            ? $personalActivo->where('empresa_id', $empresaId)->values()
+            : Staff::where('empresa_id', $empresaId)->where('is_active', 1)->orderBy('firstname')->get();
+
+        $vinculosTicket = $ticket->vinculos
+            ->concat($ticket->vinculosEntrantes)
+            ->unique('id')
+            ->values();
+
+        $maxColaboradores = (int) AppSetting::obtener('users.max_collaborators_per_ticket', 10, $empresaId);
+
+        return [
+            'usuarios' => $usuarios,
+            'gerentes' => $gerentes,
+            'vinculosTicket' => $vinculosTicket,
+            'maxColaboradores' => $maxColaboradores,
+        ];
+    }
+
+    /**
      * Registra una nota interna de auditoría dentro del hilo de un ticket.
      */
     public function registrarNotaInterna(Ticket $ticket, string $contenido, int $staffId): ThreadEntry
     {
-        $hilo = $ticket->thread;
-
-        if (! $hilo) {
-            $hilo = Thread::create([
-                'ticket_id' => $ticket->id,
-                'empresa_id' => $ticket->empresa_id,
-                'created' => now(),
-            ]);
-        }
+        $hilo = $this->obtenerOCrearHilo($ticket);
 
         $entrada = $hilo->entries()->create([
             'empresa_id' => $ticket->empresa_id,
@@ -58,17 +102,25 @@ class TicketOpcionesService
      */
     public function cambiarPropietario(Ticket $ticket, int $nuevoUsuarioId, int $staffId, ?string $motivo = null): Ticket
     {
-        $nuevoUsuario = User::findOrFail($nuevoUsuarioId);
-        $usuarioAnterior = $ticket->user;
-        $nombreAnterior = $usuarioAnterior ? $usuarioAnterior->name : 'Sin asignar';
+        $nuevoUsuario = User::where('empresa_id', $ticket->empresa_id)->find($nuevoUsuarioId);
+
+        if (! $nuevoUsuario) {
+            throw new DomainException('El cliente seleccionado no pertenece a esta empresa o no existe.');
+        }
+
+        if ((int) $ticket->user_id === $nuevoUsuario->id) {
+            throw new DomainException('El cliente seleccionado ya es el propietario actual del ticket.');
+        }
+
+        $nombreAnterior = $ticket->user?->name ?? 'Sin asignar';
 
         $ticket->user_id = $nuevoUsuario->id;
         $ticket->save();
 
-        $mensaje = "Propietario del ticket cambiado de \"{$nombreAnterior}\" a \"{$nuevoUsuario->name}\".";
-        if (! empty($motivo)) {
-            $mensaje .= " Motivo: {$motivo}";
-        }
+        $mensaje = $this->agregarMotivo(
+            "Propietario del ticket cambiado de \"{$nombreAnterior}\" a \"{$nuevoUsuario->name}\".",
+            $motivo
+        );
 
         $this->registrarNotaInterna($ticket, $mensaje, $staffId);
 
@@ -80,22 +132,14 @@ class TicketOpcionesService
      */
     public function unirTickets(Ticket $ticketPrincipal, string|int $ticketSecundarioIdentificador, int $staffId, ?string $motivo = null): Ticket
     {
-        $ticketSecundario = Ticket::where('empresa_id', $ticketPrincipal->empresa_id)
-            ->where(function ($consulta) use ($ticketSecundarioIdentificador) {
-                $consulta->where('id', $ticketSecundarioIdentificador)
-                    ->orWhere('ticket_number', $ticketSecundarioIdentificador);
-            })->first();
+        $ticketSecundario = $this->buscarTicketRelacionado(
+            $ticketPrincipal,
+            $ticketSecundarioIdentificador,
+            'El ticket secundario a fusionar no fue encontrado en esta empresa.',
+            'No es posible fusionar un ticket consigo mismo.'
+        );
 
-        if (! $ticketSecundario) {
-            throw new InvalidArgumentException('El ticket secundario a fusionar no fue encontrado en esta empresa.');
-        }
-
-        if ($ticketSecundario->id === $ticketPrincipal->id) {
-            throw new InvalidArgumentException('No es posible fusionar un ticket consigo mismo.');
-        }
-
-        DB::transaction(function () use ($ticketPrincipal, $ticketSecundario, $staffId, $motivo) {
-            // Registrar el vínculo si no existe
+        DB::transaction(function () use ($ticketPrincipal, $ticketSecundario, $staffId, $motivo): void {
             TicketLink::firstOrCreate([
                 'ticket_id' => $ticketPrincipal->id,
                 'linked_ticket_id' => $ticketSecundario->id,
@@ -104,25 +148,23 @@ class TicketOpcionesService
                 'created' => now(),
             ]);
 
-            // Cerrar el ticket secundario
-            $estadoCerrado = TicketStatus::where('name', 'Cerrado')->first();
-            $idCerrado = $estadoCerrado ? (int) $estadoCerrado->id : 5;
+            $idCerrado = (int) (TicketStatus::where('name', 'Cerrado')->value('id') ?? 5);
 
             $ticketSecundario->status_id = $idCerrado;
-            $ticketSecundario->closed = now();
-            $ticketSecundario->closed_at = now();
+            $ticketSecundario->closed = $ticketSecundario->closed ?? now();
+            $ticketSecundario->closed_at = $ticketSecundario->closed_at ?? now();
             $ticketSecundario->save();
 
-            $mensajeSecundario = "Este ticket fue fusionado en el ticket #{$ticketPrincipal->ticket_number}.";
-            if (! empty($motivo)) {
-                $mensajeSecundario .= " Motivo: {$motivo}";
-            }
+            $mensajeSecundario = $this->agregarMotivo(
+                "Este ticket fue fusionado en el ticket #{$ticketPrincipal->ticket_number}.",
+                $motivo
+            );
             $this->registrarNotaInterna($ticketSecundario, $mensajeSecundario, $staffId);
 
-            $mensajePrincipal = "El ticket #{$ticketSecundario->ticket_number} fue fusionado dentro de este ticket.";
-            if (! empty($motivo)) {
-                $mensajePrincipal .= " Motivo: {$motivo}";
-            }
+            $mensajePrincipal = $this->agregarMotivo(
+                "El ticket #{$ticketSecundario->ticket_number} fue fusionado dentro de este ticket.",
+                $motivo
+            );
             $this->registrarNotaInterna($ticketPrincipal, $mensajePrincipal, $staffId);
         });
 
@@ -134,25 +176,18 @@ class TicketOpcionesService
      */
     public function vincularTicket(Ticket $ticket, string|int $ticketIdentificador, int $staffId): TicketLink
     {
-        $ticketAVincular = Ticket::where('empresa_id', $ticket->empresa_id)
-            ->where(function ($consulta) use ($ticketIdentificador) {
-                $consulta->where('id', $ticketIdentificador)
-                    ->orWhere('ticket_number', $ticketIdentificador);
-            })->first();
+        $ticketAVincular = $this->buscarTicketRelacionado(
+            $ticket,
+            $ticketIdentificador,
+            'El ticket a vincular no fue encontrado.',
+            'No se puede vincular un ticket consigo mismo.'
+        );
 
-        if (! $ticketAVincular) {
-            throw new InvalidArgumentException('El ticket a vincular no fue encontrado.');
-        }
-
-        if ($ticketAVincular->id === $ticket->id) {
-            throw new InvalidArgumentException('No se puede vincular un ticket consigo mismo.');
-        }
-
-        $vinculoExistente = TicketLink::where(function ($consulta) use ($ticket, $ticketAVincular) {
+        $vinculoExistente = TicketLink::where(function ($consulta) use ($ticket, $ticketAVincular): void {
             $consulta->where('ticket_id', $ticket->id)->where('linked_ticket_id', $ticketAVincular->id);
-        })->orWhere(function ($consulta) use ($ticket, $ticketAVincular) {
+        })->orWhere(function ($consulta) use ($ticket, $ticketAVincular): void {
             $consulta->where('ticket_id', $ticketAVincular->id)->where('linked_ticket_id', $ticket->id);
-        })->first();
+        })->exists();
 
         if ($vinculoExistente) {
             throw new DomainException('Estos tickets ya se encuentran vinculados.');
@@ -176,14 +211,13 @@ class TicketOpcionesService
     public function desvincularTicket(Ticket $ticket, int $enlaceId, int $staffId): void
     {
         $vinculo = TicketLink::where('id', $enlaceId)
-            ->where(function ($consulta) use ($ticket) {
+            ->where(function ($consulta) use ($ticket): void {
                 $consulta->where('ticket_id', $ticket->id)
                     ->orWhere('linked_ticket_id', $ticket->id);
             })->firstOrFail();
 
-        $otroTicketId = ($vinculo->ticket_id === $ticket->id) ? $vinculo->linked_ticket_id : $vinculo->ticket_id;
-        $otroTicket = Ticket::find($otroTicketId);
-        $numeroOtro = $otroTicket ? $otroTicket->ticket_number : (string) $otroTicketId;
+        $otroTicket = $vinculo->obtenerTicketRelacionado($ticket->id);
+        $numeroOtro = $otroTicket ? $otroTicket->ticket_number : (string) $vinculo->obtenerTicketRelacionadoId($ticket->id);
 
         $vinculo->delete();
 
@@ -216,10 +250,28 @@ class TicketOpcionesService
      */
     public function agregarReferido(Ticket $ticket, ?int $staffIdReferido, ?int $deptIdReferido, int $staffId): TicketReferral
     {
+        $partesDestino = [];
+
+        if ($staffIdReferido) {
+            $agente = Staff::where('empresa_id', $ticket->empresa_id)->find($staffIdReferido);
+            if (! $agente) {
+                throw new DomainException('El agente seleccionado no pertenece a esta empresa.');
+            }
+            $partesDestino[] = "Agente {$agente->nombreCompleto()}";
+        }
+
+        if ($deptIdReferido) {
+            $departamento = Department::where('empresa_id', $ticket->empresa_id)->find($deptIdReferido);
+            if (! $departamento) {
+                throw new DomainException('El departamento seleccionado no pertenece a esta empresa.');
+            }
+            $partesDestino[] = "Departamento {$departamento->name}";
+        }
+
         $referenciaExistente = TicketReferral::where('ticket_id', $ticket->id)
             ->where('staff_id', $staffIdReferido)
             ->where('dept_id', $deptIdReferido)
-            ->first();
+            ->exists();
 
         if ($referenciaExistente) {
             throw new DomainException('Este ticket ya se encuentra referido al destino seleccionado.');
@@ -232,15 +284,7 @@ class TicketOpcionesService
             'created' => now(),
         ]);
 
-        $destinatario = 'desconocido';
-        if ($staffIdReferido) {
-            $agente = Staff::find($staffIdReferido);
-            $destinatario = $agente ? "Agente {$agente->firstname} {$agente->lastname}" : "Agente #{$staffIdReferido}";
-        } elseif ($deptIdReferido) {
-            $departamento = Department::find($deptIdReferido);
-            $destinatario = $departamento ? "Departamento {$departamento->name}" : "Departamento #{$deptIdReferido}";
-        }
-
+        $destinatario = $partesDestino !== [] ? implode(' / ', $partesDestino) : 'desconocido';
         $this->registrarNotaInterna($ticket, "Ticket referido a: {$destinatario}.", $staffId);
 
         return $referido;
@@ -262,12 +306,13 @@ class TicketOpcionesService
 
     /**
      * Genera una nueva solicitud de requisición de inventario con sus artículos.
+     *
+     * @param  array<int, array{product_name: string, quantity: int|string}>  $items
      */
     public function crearRequisicion(Ticket $ticket, array $items, int $staffId): Requisition
     {
-        return DB::transaction(function () use ($ticket, $items, $staffId) {
-            $cliente = $ticket->user;
-            $nombreCliente = $cliente ? $cliente->name : ($ticket->walkin_phone ?? 'Cliente');
+        return DB::transaction(function () use ($ticket, $items, $staffId): Requisition {
+            $nombreCliente = $ticket->user?->name ?? ($ticket->walkin_phone ?? 'Cliente');
 
             $requisicion = Requisition::create([
                 'ticket_id' => $ticket->id,
@@ -279,18 +324,23 @@ class TicketOpcionesService
                 'created_at' => now(),
             ]);
 
+            $cantidadArticulos = 0;
+
             foreach ($items as $item) {
-                if (! empty($item['product_name']) && ! empty($item['quantity'])) {
+                $nombreProducto = trim((string) ($item['product_name'] ?? ''));
+                $cantidad = (int) ($item['quantity'] ?? 0);
+
+                if ($nombreProducto !== '' && $cantidad > 0) {
                     RequisitionItem::create([
                         'requisition_id' => $requisicion->id,
-                        'product_name' => trim((string) $item['product_name']),
-                        'quantity' => (int) $item['quantity'],
+                        'product_name' => $nombreProducto,
+                        'quantity' => $cantidad,
                         'quantity_used' => 0,
                     ]);
+                    $cantidadArticulos++;
                 }
             }
 
-            $cantidadArticulos = count($items);
             $this->registrarNotaInterna(
                 $ticket,
                 "Solicitud de requisición de inventario #{$requisicion->id} registrada ({$cantidadArticulos} artículos solicitados).",
@@ -307,17 +357,16 @@ class TicketOpcionesService
     public function agregarColaborador(Ticket $ticket, string $email, ?string $nombre, ?int $usuarioId, int $staffId): TicketCollaborator
     {
         $limiteMaximo = (int) AppSetting::obtener('users.max_collaborators_per_ticket', 10, $ticket->empresa_id);
-        $totalColaboradores = $ticket->colaboradores()->count();
 
-        if ($totalColaboradores >= $limiteMaximo) {
+        if ($ticket->colaboradores()->count() >= $limiteMaximo) {
             throw new DomainException("Se ha alcanzado el límite máximo permitido de {$limiteMaximo} colaboradores para este ticket.");
         }
 
-        $emailLimpio = strtolower(trim($email));
+        $emailLimpio = Str::lower(trim($email));
 
         $colaboradorExistente = TicketCollaborator::where('ticket_id', $ticket->id)
             ->where('email', $emailLimpio)
-            ->first();
+            ->exists();
 
         if ($colaboradorExistente) {
             throw new DomainException('Este correo ya está registrado como colaborador en el ticket.');
@@ -369,7 +418,11 @@ class TicketOpcionesService
      */
     public function solicitarRevisionEjecutiva(Ticket $ticket, int $gerenteId, string $motivo, int $staffId): TicketApproval
     {
-        $gerente = Staff::findOrFail($gerenteId);
+        $gerente = Staff::where('empresa_id', $ticket->empresa_id)->find($gerenteId);
+
+        if (! $gerente) {
+            throw new DomainException('El gerente seleccionado no pertenece a esta empresa o no existe.');
+        }
 
         $aprobacion = TicketApproval::create([
             'ticket_id' => $ticket->id,
@@ -379,10 +432,9 @@ class TicketOpcionesService
             'created_at' => now(),
         ]);
 
-        $nombreGerente = trim("{$gerente->firstname} {$gerente->lastname}");
         $this->registrarNotaInterna(
             $ticket,
-            "Revisión ejecutiva solicitada a {$nombreGerente}. Motivo: {$motivo}",
+            "Revisión ejecutiva solicitada a {$gerente->nombreCompleto()}. Motivo: {$motivo}",
             $staffId
         );
 
@@ -394,16 +446,17 @@ class TicketOpcionesService
      */
     public function bloquearEmail(Ticket $ticket, int $staffId, ?string $motivo = null, bool $bloquearDominio = false): Banlist
     {
-        $correo = $ticket->user ? $ticket->user->email : null;
+        $correo = $ticket->user?->email;
 
-        if (empty($correo)) {
-            throw new InvalidArgumentException('El ticket no cuenta con un correo electrónico asociado para bloquear.');
+        if (empty($correo) || ! str_contains($correo, '@')) {
+            throw new InvalidArgumentException('El ticket no cuenta con un correo electrónico válido asociado para bloquear.');
         }
 
-        $dominio = substr(strrchr($correo, '@'), 1);
+        $correo = Str::lower(trim($correo));
+        $dominio = Str::after($correo, '@');
 
         $existente = Banlist::where('empresa_id', $ticket->empresa_id)
-            ->where(function ($consulta) use ($correo, $dominio, $bloquearDominio) {
+            ->where(function ($consulta) use ($correo, $dominio, $bloquearDominio): void {
                 if ($bloquearDominio) {
                     $consulta->where('domain', $dominio);
                 } else {
@@ -411,19 +464,31 @@ class TicketOpcionesService
                 }
             })->first();
 
-        if ($existente) {
-            throw new DomainException('El destinatario o dominio ya se encuentra en la lista de bloqueo.');
-        }
+        $nota = $motivo ?: "Bloqueado desde opciones del ticket #{$ticket->ticket_number}";
 
-        $bloqueo = Banlist::create([
-            'empresa_id' => $ticket->empresa_id,
-            'email' => $bloquearDominio ? null : $correo,
-            'domain' => $bloquearDominio ? $dominio : null,
-            'notes' => $motivo ?: "Bloqueado desde opciones del ticket #{$ticket->ticket_number}",
-            'is_active' => true,
-            'created' => now(),
-            'updated' => now(),
-        ]);
+        if ($existente) {
+            if ($existente->is_active) {
+                throw new DomainException('El destinatario o dominio ya se encuentra en la lista de bloqueo.');
+            }
+
+            $existente->update([
+                'is_active' => true,
+                'notes' => $nota,
+                'updated' => now(),
+            ]);
+
+            $bloqueo = $existente;
+        } else {
+            $bloqueo = Banlist::create([
+                'empresa_id' => $ticket->empresa_id,
+                'email' => $bloquearDominio ? null : $correo,
+                'domain' => $bloquearDominio ? $dominio : null,
+                'notes' => $nota,
+                'is_active' => true,
+                'created' => now(),
+                'updated' => now(),
+            ]);
+        }
 
         $identificador = $bloquearDominio ? "@{$dominio}" : $correo;
         $this->registrarNotaInterna(
@@ -433,5 +498,70 @@ class TicketOpcionesService
         );
 
         return $bloqueo;
+    }
+
+    /**
+     * Busca un ticket relacionado dentro de la misma empresa por ID o número de ticket.
+     */
+    private function buscarTicketRelacionado(
+        Ticket $ticketBase,
+        string|int $identificador,
+        string $mensajeNoEncontrado,
+        string $mensajeMismoTicket
+    ): Ticket {
+        $identificadorLimpio = ltrim(trim((string) $identificador), '#');
+
+        if ($identificadorLimpio === '') {
+            throw new InvalidArgumentException($mensajeNoEncontrado);
+        }
+
+        $ticketObjetivo = Ticket::where('empresa_id', $ticketBase->empresa_id)
+            ->where(function ($consulta) use ($identificadorLimpio): void {
+                $consulta->where('ticket_number', $identificadorLimpio);
+
+                if (ctype_digit($identificadorLimpio)) {
+                    $consulta->orWhere('id', (int) $identificadorLimpio);
+                }
+            })->first();
+
+        if (! $ticketObjetivo) {
+            throw new InvalidArgumentException($mensajeNoEncontrado);
+        }
+
+        if ($ticketObjetivo->id === $ticketBase->id) {
+            throw new InvalidArgumentException($mensajeMismoTicket);
+        }
+
+        return $ticketObjetivo;
+    }
+
+    /**
+     * Obtiene el hilo existente del ticket o crea uno nuevo si aún no existe.
+     */
+    private function obtenerOCrearHilo(Ticket $ticket): Thread
+    {
+        if ($ticket->thread) {
+            return $ticket->thread;
+        }
+
+        return Thread::create([
+            'ticket_id' => $ticket->id,
+            'empresa_id' => $ticket->empresa_id,
+            'created' => now(),
+        ]);
+    }
+
+    /**
+     * Anexa el motivo al texto de auditoría si se proporcionó alguno.
+     */
+    private function agregarMotivo(string $mensajeBase, ?string $motivo): string
+    {
+        $motivoLimpio = trim((string) $motivo);
+
+        if ($motivoLimpio === '') {
+            return $mensajeBase;
+        }
+
+        return "{$mensajeBase} Motivo: {$motivoLimpio}";
     }
 }

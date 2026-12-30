@@ -3,6 +3,7 @@
 namespace App\Http\Requests\Agent;
 
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Validation\Validator;
 
 class AdministrarReferidosTicketRequest extends FormRequest
 {
@@ -11,6 +12,11 @@ class AdministrarReferidosTicketRequest extends FormRequest
         return auth('staff')->check();
     }
 
+    /**
+     * Reglas de validación para asignar un referido al ticket.
+     *
+     * @return array<string, array<int, string>>
+     */
     public function rules(): array
     {
         return [
@@ -19,15 +25,27 @@ class AdministrarReferidosTicketRequest extends FormRequest
         ];
     }
 
-    public function withValidator($validator): void
+    /**
+     * Validaciones cruzadas posteriores a las reglas base.
+     *
+     * @return array<int, callable(Validator): void>
+     */
+    public function after(): array
     {
-        $validator->after(function ($validador) {
-            if (empty($this->staff_id) && empty($this->dept_id)) {
-                $validador->errors()->add('referido', 'Debe seleccionar un agente o un departamento para referir el ticket.');
-            }
-        });
+        return [
+            function (Validator $validador): void {
+                if (empty($this->staff_id) && empty($this->dept_id)) {
+                    $validador->errors()->add('referido', 'Debe seleccionar un agente o un departamento para referir el ticket.');
+                }
+            },
+        ];
     }
 
+    /**
+     * Mensajes de validación personalizados.
+     *
+     * @return array<string, string>
+     */
     public function messages(): array
     {
         return [

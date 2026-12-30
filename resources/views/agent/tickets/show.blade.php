@@ -143,6 +143,18 @@
             </div>
         </div>
 
+        @if ($errors->any())
+            <div class="alert alert-danger alert-dismissible fade show border-danger bg-danger bg-opacity-10 text-white mb-4" role="alert">
+                <div class="fw-bold small mb-1"><i class="bi bi-exclamation-octagon-fill me-1 text-danger"></i> No se pudo completar la acción:</div>
+                <ul class="mb-0 small ps-3">
+                    @foreach ($errors->all() as $error)
+                        <li>{{ $error }}</li>
+                    @endforeach
+                </ul>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="alert" aria-label="Cerrar"></button>
+            </div>
+        @endif
+
         <!-- Panel de Información -->
         @include('agent.tickets.partials.info-grid')
 

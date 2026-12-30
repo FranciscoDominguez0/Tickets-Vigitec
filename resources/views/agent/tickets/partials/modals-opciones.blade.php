@@ -105,7 +105,7 @@
                 <!-- Listado de vínculos actuales -->
                 <div class="mb-4">
                     <h6 class="text-white small fw-bold mb-2">Vínculos Actuales</h6>
-                    @if($ticket->vinculos->isEmpty())
+                    @if($vinculosTicket->isEmpty())
                         <div class="text-secondary small p-3 text-center rounded" style="background: rgba(255,255,255,0.02); border: 1px dashed rgba(255,255,255,0.1);">
                             No hay tickets vinculados actualmente a este ticket.
                         </div>
@@ -121,22 +121,23 @@
                                     </tr>
                                 </thead>
                                 <tbody>
-                                    @foreach($ticket->vinculos as $vinculo)
+                                    @foreach($vinculosTicket as $vinculo)
                                         @php
-                                            $vinculado = $vinculo->ticketVinculado;
+                                            $vinculado = $vinculo->obtenerTicketRelacionado($ticket->id);
+                                            $vinculadoId = $vinculo->obtenerTicketRelacionadoId($ticket->id);
                                         @endphp
                                         <tr>
                                             <td>
-                                                <a href="{{ route('agent.tickets.show', $vinculado->id ?? $vinculo->linked_ticket_id) }}" class="text-info fw-semibold text-decoration-none">
-                                                    #{{ $vinculado->ticket_number ?? $vinculo->linked_ticket_id }}
+                                                <a href="{{ route('agent.tickets.show', $vinculado?->id ?? $vinculadoId) }}" class="text-info fw-semibold text-decoration-none">
+                                                    #{{ $vinculado?->ticket_number ?? $vinculadoId }}
                                                 </a>
                                             </td>
                                             <td class="text-truncate" style="max-width: 250px;">
-                                                {{ $vinculado->subject ?? 'Ticket #' . $vinculo->linked_ticket_id }}
+                                                {{ $vinculado?->subject ?? 'Ticket #' . $vinculadoId }}
                                             </td>
                                             <td>
-                                                <span class="badge" style="background-color: {{ $vinculado->status->color ?? '#64748b' }};">
-                                                    {{ $vinculado->status->name ?? 'Abierto' }}
+                                                <span class="badge" style="background-color: {{ $vinculado?->status?->color ?? '#64748b' }};">
+                                                    {{ $vinculado?->status?->name ?? 'Abierto' }}
                                                 </span>
                                             </td>
                                             <td class="text-end">
@@ -253,7 +254,7 @@
                                         <tr>
                                             <td>
                                                 @if($referido->staff)
-                                                    <i class="bi bi-person me-1 text-info"></i> {{ $referido->staff->firstname }} {{ $referido->staff->lastname }}
+                                                    <i class="bi bi-person me-1 text-info"></i> {{ $referido->staff->nombreCompleto() }}
                                                 @elseif($referido->departamento)
                                                     <i class="bi bi-building me-1 text-warning"></i> {{ $referido->departamento->name }}
                                                 @else
@@ -297,7 +298,7 @@
                             <select name="staff_id" id="referido_staff_id" class="form-select form-select-sm bg-dark text-white border-secondary">
                                 <option value="">-- Ninguno --</option>
                                 @foreach($miembrosStaff as $personal)
-                                    <option value="{{ $personal->id }}">{{ $personal->firstname }} {{ $personal->lastname }} ({{ $personal->email }})</option>
+                                    <option value="{{ $personal->id }}">{{ $personal->nombreCompleto() }} ({{ $personal->email }})</option>
                                 @endforeach
                             </select>
                         </div>
@@ -351,7 +352,7 @@
                                             </span>
                                         </div>
                                         <div class="small text-secondary">
-                                            Solicitada por: {{ $req->agente ? $req->agente->firstname : 'Agente' }} | {{ $req->created_at ? $req->created_at->format('d/m/Y H:i') : '' }}
+                                            Solicitada por: {{ $req->agente ? $req->agente->nombreCompleto() : 'Agente' }} | {{ $req->created_at ? $req->created_at->format('d/m/Y H:i') : '' }}
                                         </div>
                                         <ul class="small mb-0 mt-1 ps-3 text-white-50">
                                             @foreach($req->items as $item)
@@ -413,7 +414,7 @@
                     <div class="d-flex justify-content-between align-items-center mb-2">
                         <h6 class="text-white small fw-bold mb-0">Colaboradores Asignados</h6>
                         <span class="text-secondary small">
-                            Límite: {{ \App\Models\AppSetting::obtener('users.max_collaborators_per_ticket', 10, $ticket->empresa_id) }} máx.
+                            Límite: {{ $maxColaboradores }} máx.
                         </span>
                     </div>
 
@@ -502,7 +503,7 @@
                             @foreach($ticket->aprobaciones as $aprobacion)
                                 <div class="p-2 rounded mb-2 border border-secondary" style="background: rgba(255,255,255,0.02);">
                                     <div class="d-flex justify-content-between align-items-center small">
-                                        <span>Gerente: <strong>{{ $aprobacion->gerente ? $aprobacion->gerente->firstname . ' ' . $aprobacion->gerente->lastname : 'Supervisor' }}</strong></span>
+                                        <span>Gerente: <strong>{{ $aprobacion->gerente ? $aprobacion->gerente->nombreCompleto() : 'Supervisor' }}</strong></span>
                                         <span class="badge {{ $aprobacion->status === 'aprobado' ? 'bg-success' : ($aprobacion->status === 'rechazado' ? 'bg-danger' : 'bg-warning text-dark') }}">
                                             {{ ucfirst($aprobacion->status) }}
                                         </span>
@@ -521,7 +522,7 @@
                         <select name="manager_id" id="manager_id" class="form-select bg-dark text-white border-secondary" required>
                             <option value="">-- Seleccionar supervisor --</option>
                             @foreach($gerentes as $gerente)
-                                <option value="{{ $gerente->id }}">{{ $gerente->firstname }} {{ $gerente->lastname }} ({{ $gerente->role }})</option>
+                                <option value="{{ $gerente->id }}">{{ $gerente->nombreCompleto() }} ({{ $gerente->role }})</option>
                             @endforeach
                         </select>
                     </div>
@@ -593,7 +594,7 @@
     </div>
 </div>
 
-@push('scripts')
+@pushOnce('scripts')
 <script>
     document.addEventListener('DOMContentLoaded', function () {
         let indiceReq = 1;
@@ -631,4 +632,4 @@
         }
     });
 </script>
-@endpush
+@endPushOnce

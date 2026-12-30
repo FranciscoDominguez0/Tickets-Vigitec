@@ -48,4 +48,20 @@ class TicketLink extends Model
     {
         return $this->belongsTo(Empresa::class);
     }
+
+    /**
+     * Retorna el modelo del ticket opuesto en la relación respecto al ticket actual.
+     */
+    public function obtenerTicketRelacionado(int $ticketActualId): ?Ticket
+    {
+        return ($this->ticket_id === $ticketActualId) ? $this->ticketVinculado : $this->ticket;
+    }
+
+    /**
+     * Retorna el ID del ticket opuesto en la relación respecto al ticket actual.
+     */
+    public function obtenerTicketRelacionadoId(int $ticketActualId): int
+    {
+        return (int) (($this->ticket_id === $ticketActualId) ? $this->linked_ticket_id : $this->ticket_id);
+    }
 }
